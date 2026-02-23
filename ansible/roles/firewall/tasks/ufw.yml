@@ -1,0 +1,45 @@
+---
+- name: Install ufw
+  apt:
+    name: ufw
+    state: present
+    update_cache: no
+
+- name: Disable ufw first
+  ufw:
+    state: disabled
+  ignore_errors: true
+
+- name: Reset ufw to defaults
+  command: ufw --force reset
+  changed_when: true
+
+- name: Set default policy to deny incoming
+  command: ufw default deny incoming
+  changed_when: true
+
+- name: Set default policy to allow outgoing
+  command: ufw default allow outgoing
+  changed_when: true
+
+- name: Allow SSH only from trusted IP
+  command: ufw allow from {{ trusted_ip }} to any port 22 proto tcp
+  changed_when: true
+
+- name: Allow OpenClaw port
+  command: ufw allow 18789/tcp
+  changed_when: true
+
+- name: Enable ufw
+  shell: echo "y" | ufw enable
+  changed_when: true
+
+- name: Get ufw status
+  command: ufw status numbered
+  register: ufw_status
+  changed_when: false
+  ignore_errors: true
+
+- name: Show ufw rules
+  debug:
+    msg: "{{ ufw_status.stdout_lines | default(['UFW status unknown']) }}"

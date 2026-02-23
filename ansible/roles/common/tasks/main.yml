@@ -1,0 +1,15 @@
+---
+- name: Ping test
+  ping:
+
+- name: Set system hostname
+  hostname:
+    name: "{{ custom_system_hostname }}"
+  when: custom_system_hostname is defined and custom_system_hostname != ""
+
+- name: Show server info
+  debug:
+    msg:
+      - "Hostname: {{ ansible_facts['hostname'] }}"
+      - "OS: {{ ansible_facts['distribution'] }} {{ ansible_facts['distribution_version'] }}"
+      - "IP: {{ ansible_facts['default_ipv4']['address'] }}"

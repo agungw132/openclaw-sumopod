@@ -1,0 +1,266 @@
+---
+- name: Setup NodeSource Repo via script with manual bypass
+  shell: |
+    curl -fsSL https://rpm.nodesource.com/setup_24.x -o nodesource_setup.sh
+    sed -i 's/! \[ -f \/etc\/redhat-release \]/false/' nodesource_setup.sh
+    sed -i 's/dist=$(. \/etc\/os-release && echo "$ID")/dist=el/' nodesource_setup.sh
+    sed -i 's/releasever=$(rpm -q --qf "%{VERSION}" .*/releasever=9/' nodesource_setup.sh
+    bash nodesource_setup.sh
+  when: ansible_facts['os_family'] != "Debian"
+
+- name: Setup NodeSource Repo (Debian/Ubuntu)
+  shell: |
+    curl -fsSL https://deb.nodesource.com/setup_24.x | bash -
+  when: ansible_facts['os_family'] == "Debian"
+
+- name: Install Node.js 24
+  package:
+    name: nodejs
+    state: latest
+    update_cache: yes
+
+- name: Install or Update Gemini CLI via npm
+  npm:
+    name: "@google/gemini-cli"
+    global: yes
+    state: latest
+
+- name: Install or Update OpenClaw via npm
+  npm:
+    name: "openclaw{{ '@' + openclaw_target_version if openclaw_target_version != 'latest' else '' }}"
+    global: yes
+    state: "{{ 'latest' if openclaw_target_version == 'latest' else 'present' }}"
+  notify: restart openclaw gateway
+
+- name: Create OpenClaw configuration directories
+  file:
+    path: "{{ ansible_user_dir }}/.openclaw/{{ item }}"
+    state: directory
+    mode: '0700'
+  loop:
+    - ""
+    - "cron"
+    - "devices"
+    - "identity"
+    - "agents"
+    - "extensions"
+    - "{{ agent1_workspace }}"
+    - "credentials"
+
+- name: Install Git
+  package:
+    name: git
+    state: present
+  when: openclaw_git_enabled | bool
+
+- name: Configure Git user name
+  git_config:
+    name: user.name
+    scope: global
+    value: "{{ git_user_name }}"
+  when: openclaw_git_enabled | bool
+
+- name: Configure Git user email
+  git_config:
+    name: user.email
+    scope: global
+    value: "{{ git_user_email }}"
+  when: openclaw_git_enabled | bool
+
+- name: Initialize Git repository in ~/.openclaw
+  command: git init
+  args:
+    chdir: "{{ ansible_user_dir }}/.openclaw"
+    creates: "{{ ansible_user_dir }}/.openclaw/.git"
+  when: openclaw_git_enabled | bool
+
+- name: Configure .gitignore for OpenClaw
+  copy:
+    dest: "{{ ansible_user_dir }}/.openclaw/.gitignore"
+    content: |
+      node_modules/
+      agents/
+      logs/
+      *.log
+      devices/
+      canvas/
+  when: openclaw_git_enabled | bool
+
+- name: Configure Git remote (origin)
+  shell: |
+    git remote remove origin || true
+    git remote add origin {{ git_remote_url | replace('https://', 'https://' + git_access_token + '@') }}
+  args:
+    chdir: "{{ ansible_user_dir }}/.openclaw"
+  when: openclaw_git_enabled | bool and git_remote_url != "" and git_access_token != ""
+
+- name: Perform initial Git commit and push
+  shell: |
+    set -e
+
+    # Remove nested .git in workspace if it exists to allow adding files
+    if [ -d "workspace/.git" ]; then
+      rm -rf workspace/.git
+    fi
+
+    git add .
+
+    if git rev-parse --verify HEAD >/dev/null 2>&1; then
+      git commit -m "Manual sync via Ansible" || true
+    else
+      git commit -m "Initial commit via Ansible deployment" || true
+    fi
+
+    git branch -M master
+
+    if git ls-remote --exit-code --heads origin master >/dev/null 2>&1; then
+      git pull --no-rebase -X ours --allow-unrelated-histories origin master
+    fi
+
+    git push -u origin master
+  args:
+    chdir: "{{ ansible_user_dir }}/.openclaw"
+  when: openclaw_git_enabled | bool and git_remote_url != "" and git_access_token != ""
+  ignore_errors: no
+
+- name: Setup hourly Git auto-backup cron job
+  cron:
+    name: "OpenClaw Auto-Backup"
+    minute: "*/{{ openclaw_git_sync_period }}"
+    hour: "*"
+    job: 'cd {{ ansible_user_dir }}/.openclaw && git add . && (git commit -m "Auto-backup $(date +\%Y-\%m-\%d_\%H-\%M-\%S)" || true) && ((git pull --no-rebase -X ours --allow-unrelated-histories origin master) || true) && git push origin master'
+  when: openclaw_git_enabled | bool
+
+- name: Fetch SumoPod AI Models
+  uri:
+    url: "{{ sumopod_ai_base_url }}/models"
+    method: GET
+    headers:
+      Authorization: "Bearer {{ sumopod_ai_api_key }}"
+    return_content: yes
+  register: sumopod_models_response
+  delegate_to: localhost
+  become: no
+  when: "'SUMOPOD_AI' in agent1_providers and sumopod_ai_api_key != ''"
+  ignore_errors: yes
+
+- name: Deploy OpenClaw main configuration
+  template:
+    src: openclaw.json.j2
+    dest: "{{ ansible_user_dir }}/.openclaw/openclaw.json"
+    mode: '0600'
+    force: "{{ openclaw_force_config | bool }}"
+  notify: restart openclaw gateway
+
+- name: Deploy USER.md profile to workspace
+  copy:
+    dest: "{{ ansible_user_dir }}/.openclaw/{{ agent1_workspace }}/USER.md"
+    content: "{{ agent1_user_profile }}"
+    mode: '0644'
+    force: "{{ openclaw_force_profiles | bool }}"
+  when: agent1_user_profile is defined and agent1_user_profile != ""
+
+- name: Deploy IDENTITY.md profile to workspace
+  copy:
+    dest: "{{ ansible_user_dir }}/.openclaw/{{ agent1_workspace }}/IDENTITY.md"
+    content: "{{ agent1_identity_profile }}"
+    mode: '0644'
+    force: "{{ openclaw_force_profiles | bool }}"
+  when: agent1_identity_profile is defined and agent1_identity_profile != ""
+
+- name: Deploy AGENTS.md profile to workspace
+  copy:
+    dest: "{{ ansible_user_dir }}/.openclaw/{{ agent1_workspace }}/AGENTS.md"
+    content: "{{ agent1_agents_profile }}"
+    mode: '0644'
+    force: "{{ openclaw_force_profiles | bool }}"
+  when: agent1_agents_profile is defined and agent1_agents_profile != ""
+
+- name: Deploy HEARTBEAT.md profile to workspace
+  copy:
+    dest: "{{ ansible_user_dir }}/.openclaw/{{ agent1_workspace }}/HEARTBEAT.md"
+    content: "{{ agent1_heartbeat_profile }}"
+    mode: '0644'
+    force: "{{ openclaw_force_profiles | bool }}"
+  when: agent1_heartbeat_profile is defined and agent1_heartbeat_profile != ""
+
+- name: Deploy SOUL.md profile to workspace
+  copy:
+    dest: "{{ ansible_user_dir }}/.openclaw/{{ agent1_workspace }}/SOUL.md"
+    content: "{{ agent1_soul_profile }}"
+    mode: '0644'
+    force: "{{ openclaw_force_profiles | bool }}"
+  when: agent1_soul_profile is defined and agent1_soul_profile != ""
+
+- name: Deploy TOOLS.md profile to workspace
+  copy:
+    dest: "{{ ansible_user_dir }}/.openclaw/{{ agent1_workspace }}/TOOLS.md"
+    content: "{{ agent1_tools_profile }}"
+    mode: '0644'
+    force: "{{ openclaw_force_profiles | bool }}"
+  when: agent1_tools_profile is defined and agent1_tools_profile != ""
+
+- name: Check if OpenClaw Gateway is running
+  shell: pgrep -f "openclaw gateway"
+  register: gateway_running
+  ignore_errors: yes
+  changed_when: false
+
+- name: Get OpenClaw version
+  command: /usr/bin/openclaw --version
+  register: openclaw_version
+  changed_when: false
+
+- name: Display OpenClaw version
+  debug:
+    msg: "OpenClaw version: {{ openclaw_version.stdout }}"
+
+- name: Ensure correct OpenClaw systemd service configuration
+  copy:
+    dest: "{{ ansible_user_dir }}/.config/systemd/user/openclaw-gateway.service"
+    content: |
+      [Unit]
+      Description=OpenClaw Gateway (v2026.2.15)
+      After=network-online.target
+      Wants=network-online.target
+
+      [Service]
+      ExecStart=/usr/bin/openclaw gateway --port 18789
+      Restart=always
+      RestartSec=5
+      KillMode=process
+      Environment=HOME={{ ansible_user_dir }}
+      Environment="PATH=/usr/local/bin:/usr/bin:/bin"
+      Environment=OPENCLAW_GATEWAY_PORT=18789
+      Environment=OPENCLAW_GATEWAY_TOKEN={{ openclaw_gateway_token }}
+      Environment="OPENCLAW_SYSTEMD_UNIT=openclaw-gateway.service"
+      Environment=OPENCLAW_SERVICE_MARKER=openclaw
+      Environment=OPENCLAW_SERVICE_KIND=gateway
+      Environment=OPENCLAW_SERVICE_VERSION={{ openclaw_version.stdout }}
+
+      [Install]
+      WantedBy=default.target
+  notify: restart openclaw gateway systemd
+
+- name: Force restart OpenClaw Gateway to apply all changes
+  shell: |
+    systemctl --user daemon-reload
+    systemctl --user restart openclaw-gateway
+  async: 60
+  poll: 5
+  changed_when: true
+
+- name: Wait for OpenClaw Gateway to listen on port 18789
+  wait_for:
+    port: 18789
+    host: 127.0.0.1
+    timeout: 30
+
+- name: Establish local SSH tunnel to OpenClaw
+  local_action:
+    module: shell
+    cmd: "sshpass -p '{{ ansible_ssh_pass }}' ssh -o StrictHostKeyChecking=no -L 18789:127.0.0.1:18789 {{ ansible_user }}@{{ ansible_host }} -N &"
+  when: ssl_tunnel_local_enabled | bool
+  run_once: true
+  changed_when: false
+

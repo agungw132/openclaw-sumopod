@@ -1,0 +1,39 @@
+---
+- name: Basic Server Setup
+  hosts: cloud_servers
+  become: yes
+  gather_facts: yes
+
+  pre_tasks:
+    - name: Fetch local public IP
+      uri:
+        url: https://api.ipify.org
+        method: GET
+        return_content: yes
+      register: local_ip_response
+      delegate_to: localhost
+      run_once: true
+      become: no
+      when: firewall_trusted_ip == "" or firewall_trusted_ip | length == 0
+
+    - name: Set firewall_trusted_ip fact if fetched
+      set_fact:
+        firewall_trusted_ip: "{{ local_ip_response.content | trim }}"
+      when: (firewall_trusted_ip == "" or firewall_trusted_ip | length == 0) and local_ip_response.content is defined
+
+    - name: Validate trusted_ip is not empty
+      fail:
+        msg: "firewall_trusted_ip is empty! IP detection might have failed."
+      when: firewall_trusted_ip == "" or firewall_trusted_ip | length == 0
+
+    - name: Show detected trusted IP
+      debug:
+        msg: "Admin Trusted IP: {{ firewall_trusted_ip }}"
+
+  vars:
+    trusted_ip: "{{ firewall_trusted_ip }}"
+
+  roles:
+    - common
+    - openclaw
+    - firewall

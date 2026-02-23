@@ -1,0 +1,68 @@
+---
+- name: Verify Server Configuration
+  hosts: cloud_servers
+  become: yes
+  gather_facts: yes
+
+  tasks:
+    # === Basic Connectivity ===
+    - name: Ping test
+      ping:
+
+    - name: Display server info
+      debug:
+        msg:
+          - "Hostname: {{ ansible_facts['hostname'] }}"
+          - "OS: {{ ansible_facts['distribution'] }} {{ ansible_facts['distribution_version'] }}"
+          - "IP: {{ ansible_facts['default_ipv4']['address'] }}"
+
+    # === Firewall Verification ===
+    - name: Check firewall (firewalld)
+      command: firewall-cmd --state
+      register: fw_state_firewalld
+      changed_when: false
+      when: ansible_facts['os_family'] != "Debian"
+      ignore_errors: true
+
+    - name: Check firewall (ufw)
+      command: ufw status
+      register: fw_state_ufw
+      changed_when: false
+      when: ansible_facts['os_family'] == "Debian"
+      ignore_errors: true
+
+    - name: Display firewall info
+      debug:
+        msg:
+          - "Firewall Status: {{ fw_state_firewalld.stdout if ansible_facts['os_family'] != 'Debian' else fw_state_ufw.stdout }}"
+
+    # === OpenClaw Verification ===
+    - name: Check OpenClaw version
+      command: openclaw --version
+      register: openclaw_ver_check
+      changed_when: false
+      ignore_errors: true
+
+    - name: Display OpenClaw info
+      debug:
+        msg:
+          - "OpenClaw: {{ openclaw_ver_check.stdout if openclaw_ver_check.rc == 0 else 'NOT INSTALLED' }}"
+
+    # === Summary ===
+    - name: Verification Summary
+      debug:
+        msg:
+          - "========================================"
+          - "SERVER VERIFICATION SUMMARY"
+          - "========================================"
+          - "Server: {{ ansible_facts['hostname'] }}"
+          - "OS: {{ ansible_facts['distribution'] }} {{ ansible_facts['distribution_version'] }}"
+          - ""
+          - "Firewall Status: {{ fw_state_firewalld.stdout if ansible_facts['os_family'] != 'Debian' else fw_state_ufw.stdout }}"
+          - "OpenClaw: {{ openclaw_ver_check.stdout if openclaw_ver_check.rc == 0 else 'NOT INSTALLED' }}"
+          - ""
+          - "Access:"
+          - "  - SSH: Port 22 (allowed)"
+          - "  - OpenClaw: Port 18789 (allowed)"
+          - "  - Admin IP: {{ firewall_trusted_ip }} (trusted)"
+          - "========================================"

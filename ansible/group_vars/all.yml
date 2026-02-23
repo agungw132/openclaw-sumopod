@@ -1,0 +1,6 @@
+---
+# Ansible configuration
+ansible_python_interpreter: /usr/bin/python3
+
+# Server configuration
+server_timezone: UTC

@@ -1,0 +1,82 @@
+---
+- name: Install firewalld (if not present)
+  package:
+    name: firewalld
+    state: present
+
+- name: Ensure firewalld is running and enabled
+  service:
+    name: firewalld
+    state: started
+    enabled: yes
+
+- name: Get default zone
+  command: firewall-cmd --get-default-zone
+  register: default_zone
+  changed_when: false
+
+- name: Display default zone
+  debug:
+    msg: "Default firewall zone: {{ default_zone.stdout }}"
+
+- name: Set default zone to drop (deny all by default)
+  command: firewall-cmd --set-default-zone=drop
+  register: zone_change
+  changed_when: "'set' in zone_change.stdout"
+
+- name: Allow all traffic from trusted IP in public zone (safety)
+  firewalld:
+    zone: public
+    rich_rule: 'rule family="ipv4" source address="{{ trusted_ip }}" accept'
+    permanent: yes
+    immediate: yes
+    state: enabled
+
+- name: Allow all traffic from trusted IP in drop zone
+  firewalld:
+    zone: drop
+    rich_rule: 'rule family="ipv4" source address="{{ trusted_ip }}" accept'
+    permanent: yes
+    immediate: yes
+    state: enabled
+
+- name: Remove global SSH port rule (22) from drop zone
+  firewalld:
+    zone: drop
+    port: 22/tcp
+    permanent: yes
+    immediate: yes
+    state: disabled
+
+- name: Remove global SSH port rule (22) from public zone
+  firewalld:
+    zone: public
+    port: 22/tcp
+    permanent: yes
+    immediate: yes
+    state: disabled
+
+- name: Allow SSH port (22) only from trusted IP in drop zone
+  firewalld:
+    zone: drop
+    rich_rule: 'rule family="ipv4" source address="{{ trusted_ip }}" port port="22" protocol="tcp" accept'
+    permanent: yes
+    immediate: yes
+    state: enabled
+
+- name: Allow OpenClaw port (18789)
+  firewalld:
+    zone: drop
+    port: 18789/tcp
+    permanent: yes
+    immediate: yes
+    state: enabled
+
+- name: List current firewall rules
+  command: firewall-cmd --list-all
+  register: firewall_rules
+  changed_when: false
+
+- name: Display firewall rules
+  debug:
+    msg: "{{ firewall_rules.stdout }}"
